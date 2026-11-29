@@ -1,0 +1,56 @@
+# EXAMPLE / EXPERIMENTAL — not enabled on any live repository.
+#
+# Copy this file to .github/workflows/ only after you have reviewed it.
+# What has been tested locally (2026-11-29):
+#   python examples/github-actions/run_review_comment.py \
+#     --sample samples/2-compare-allowed.json --out carbon-review-comment.md
+# What has NOT been tested:
+#   - generating a real `terraform plan` in GitHub Actions
+#   - posting the comment to a pull request (`gh pr comment`)
+#   - GitHub App credentials or OIDC
+#
+# The reviewer never mutates infrastructure. Output is advisory.
+
+name: Policy-compliant carbon review (example)
+
+on:
+  pull_request:
+    paths:
+      - "**/*.tf"
+      - "**/*.tfvars"
+      - "policy.json"
+      - "plan.json"
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install reviewer
+        run: pip install -r requirements-dev.txt
+
+      # Preferred: commit a policy.json in the repo, and produce plan.json
+      # with `terraform plan -out=tfplan && terraform show -json tfplan`.
+      # The Terraform steps are omitted here on purpose; they are environment-
+      # specific and were not tested in this example.
+      - name: Run reviewer on a committed plan.json
+        run: |
+          python examples/github-actions/run_review_comment.py \
+            --plan plan.json \
+            --policy policy.json \
+            --out carbon-review-comment.md
+          cat carbon-review-comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      # UNTESTED. Remove or keep after you have tried it on a real PR.
+      # - name: Post comment on the pull request (untested)
+      #   env:
+      #     GH_TOKEN: ${{ github.token }}
+      #   run: gh pr comment "${{ github.event.pull_request.number }}" --body-file carbon-review-comment.md

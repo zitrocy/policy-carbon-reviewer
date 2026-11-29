@@ -87,6 +87,106 @@ def vcpu_count(machine_type: str | None) -> float | None:
     return None
 
 
+
+# Cloud SQL shared-core tiers: same vCPU-equivalents as the matching Compute
+# Engine shared-core names. This is a documented shape count, not a measured
+# database power draw.
+SQL_SHARED_TIER_VCPU = {
+    "db-f1-micro": 0.2,
+    "db-g1-small": 0.5,
+}
+
+# db-perf-optimized-N-8: the trailing number is the vCPU count.
+_SQL_PERF_RE = re.compile(r"^db-perf-optimized-n-(\d+)$")
+
+NOT_ESTIMATED_REASON = {
+    "google_container_cluster": (
+        "Impact not estimated for this type: the GKE control plane has no "
+        "published machine shape in the bundled data."
+    ),
+    "google_cloud_run_service": (
+        "Impact not estimated for this type: Cloud Run energy depends on "
+        "request traffic, not a year-round VM shape."
+    ),
+    "google_cloud_run_v2_service": (
+        "Impact not estimated for this type: Cloud Run energy depends on "
+        "request traffic, not a year-round VM shape."
+    ),
+    "google_storage_bucket": (
+        "Impact not estimated for this type: object storage has no vCPU or "
+        "machine-shape basis in the official dataset we ship."
+    ),
+}
+
+
+def sql_tier_vcpu(tier: str | None) -> float | None:
+    """vCPU count for a Cloud SQL tier name, or None when it cannot be known."""
+    if not tier or not isinstance(tier, str):
+        return None
+    name = tier.strip().lower().rsplit("/", 1)[-1]
+    if not name:
+        return None
+    if name in SQL_SHARED_TIER_VCPU:
+        return SQL_SHARED_TIER_VCPU[name]
+    perf = _SQL_PERF_RE.match(name)
+    if perf:
+        return float(int(perf.group(1)))
+    if name.startswith("db-"):
+        # db-n1-standard-2 -> n1-standard-2; db-custom-2-13312 -> custom-2-13312
+        return vcpu_count(name[3:])
+    return vcpu_count(name)
+
+
+def effective_vcpu(change) -> tuple[float | None, str | None]:
+    """Return (vcpus, note). note is set when no estimate should be produced.
+
+    A compute-instance change with a known machine type returns (n, None) so
+    existing accounting is unchanged. Types without a defensible shape return
+    (None, "Impact not estimated for this type: ...").
+    """
+    resource_type = getattr(change, "resource_type", None)
+    if resource_type in NOT_ESTIMATED_REASON:
+        return None, NOT_ESTIMATED_REASON[resource_type]
+    if getattr(change, "estimate_impact", True) is False:
+        return None, (
+            f"Impact not estimated for this type"
+            + (f" ({resource_type})" if resource_type else "")
+            + ": no defensible machine-shape basis."
+        )
+
+    if resource_type == "google_sql_database_instance":
+        vcpus = sql_tier_vcpu(change.machine_type)
+        if vcpus is None:
+            return None, (
+                f"No vCPU count for machine type "
+                f"{change.machine_type or 'unspecified'}; no estimate made."
+            )
+        return vcpus, None
+
+    if resource_type == "google_container_node_pool":
+        per_node = vcpu_count(change.machine_type)
+        node_count = getattr(change, "node_count", None)
+        if per_node is None:
+            return None, (
+                f"No vCPU count for machine type "
+                f"{change.machine_type or 'unspecified'}; no estimate made."
+            )
+        if node_count is None:
+            return None, (
+                "Impact not estimated: node pool has no explicit node_count or "
+                "initial_node_count; autoscaling ranges are not used."
+            )
+        return per_node * float(node_count), None
+
+    vcpus = vcpu_count(change.machine_type)
+    if vcpus is None:
+        return None, (
+            f"No vCPU count for machine type "
+            f"{change.machine_type or 'unspecified'}; no estimate made."
+        )
+    return vcpus, None
+
+
 def annual_kwh(vcpus: float) -> float:
     """Assumed annual energy use for a given vCPU count, in kWh."""
     watts = vcpus * WATTS_PER_VCPU * ASSUMED_DUTY_CYCLE
@@ -178,7 +278,7 @@ def estimate_plan_impact(
         if change.actions in (["delete"], ["no-op"], ["read"]):
             continue
 
-        vcpus = vcpu_count(change.machine_type)
+        vcpus, type_note = effective_vcpu(change)
         if recommended_region:
             target_region = recommended_region
         elif allow_plan_target:
@@ -190,8 +290,11 @@ def estimate_plan_impact(
         base_meta = catalog.get(baseline_region) if baseline_region else None
         target_meta = catalog.get(target_region) if target_region else None
 
-        note = None
-        if vcpus is None:
+        note = type_note
+        if type_note and type_note.lower().startswith("impact not estimated"):
+            # Type or shape cannot be estimated: still record the row, never invent kg.
+            pass
+        elif vcpus is None:
             note = (
                 f"No vCPU count for machine type "
                 f"{change.machine_type or 'unspecified'}; no estimate made."
@@ -265,5 +368,26 @@ def estimate_plan_impact(
         estimate.total_baseline_kg_co2e = round(baseline_only_total, 1)
     if new_total:
         estimate.total_new_kg_co2e = round(new_total, 1)
+
+    types_seen = {
+        getattr(c, "resource_type", None)
+        for c in changes
+        if getattr(c, "supported", False)
+    }
+    extra: list[str] = []
+    if "google_sql_database_instance" in types_seen:
+        extra.append(
+            "Cloud SQL estimates use the same per-vCPU planning constant "
+            "applied to the documented tier vCPU count. This is not a measured "
+            "database power draw."
+        )
+    if "google_container_node_pool" in types_seen:
+        extra.append(
+            "Node-pool estimates multiply the node machine-type vCPU count by "
+            "an explicit node_count or initial_node_count. Autoscaling ranges "
+            "are not used."
+        )
+    if extra:
+        estimate.assumptions = list(estimate.assumptions) + extra
 
     return estimate

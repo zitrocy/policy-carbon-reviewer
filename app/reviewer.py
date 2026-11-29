@@ -281,10 +281,13 @@ def run_review(
             "supported_changes": [
                 {
                     "address": c.address,
+                    "type": c.resource_type,
                     "actions": c.actions,
                     "before_region": c.before_region,
                     "after_region": c.after_region,
                     "machine_type": c.machine_type,
+                    "node_count": c.node_count,
+                    "estimate_impact": c.estimate_impact,
                 }
                 for c in parsed.changes
             ],

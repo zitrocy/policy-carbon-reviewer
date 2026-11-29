@@ -45,7 +45,7 @@ class TestSampleScenarios:
         gate = {g["region"]: g for g in result["gate"]}
         assert not gate["atlantis-central1"]["known_region"]
         # Unsupported type reported, delete excluded from candidates
-        assert result["resources"]["unsupported"][0]["type"] == "google_sql_database_instance"
+        assert result["resources"]["unsupported"][0]["type"] == "google_pubsub_topic"
         assert "asia-northeast1" not in result["candidate_regions"]
 
     def test_result_shape(self, monkeypatch):
@@ -85,3 +85,47 @@ class TestSampleScenarios:
         assert result["verdict"] == "ok"
         assert len(result["comparison"]) == 2
         assert result["baseline_region"] is None
+
+
+    def test_scene5_sql_greener_but_blocked(self, monkeypatch):
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        sample = load_sample("5-sql-blocked-greener-region.json")
+        result = run_review(sample["plan"], sample["policy"])
+        assert result["verdict"] == "blocked"
+        assert result["gate"][0]["region"] == "europe-west9"
+        assert not result["gate"][0]["allowed"]
+        assert result["resources"]["supported_changes"][0]["type"] == "google_sql_database_instance"
+        # Current footprint may be shown; a blocked destination must not be costed as a saving.
+        assert result["impact"]["total_delta_kg_co2e"] is None
+
+    def test_scene6_node_pool_allowed(self, monkeypatch):
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        sample = load_sample("6-gke-node-pool-allowed.json")
+        result = run_review(sample["plan"], sample["policy"])
+        assert result["verdict"] == "ok"
+        types = {c["type"] for c in result["resources"]["supported_changes"]}
+        assert types == {"google_container_cluster", "google_container_node_pool"}
+        assert result["comparison"][0]["region"] == "asia-northeast2"
+        # Cluster is not estimated; the node pool is.
+        notes = " ".join((r.get("note") or "") for r in result["impact"]["resources"])
+        assert "Impact not estimated for this type" in notes
+        assert result["impact"]["estimated_count"] == 1
+        assert result["impact"]["total_delta_kg_co2e"] is not None
+        assert result["impact"]["total_delta_kg_co2e"] < 0
+
+    def test_scene7_cloudrun_ranked_bucket_not_guessed(self, monkeypatch):
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        sample = load_sample("7-cloudrun-and-bucket.json")
+        result = run_review(sample["plan"], sample["policy"])
+        assert result["verdict"] == "ok"
+        assert "asia-northeast2" in result["candidate_regions"]
+        assert "us" not in result["candidate_regions"]
+        assert "US" not in result["candidate_regions"]
+        assert any("multi-region" in i.lower() for i in result["resources"]["issues"])
+        assert result["impact"]["estimated_count"] == 0
+        assert all(
+            (r.get("note") or "").lower().startswith("impact not estimated")
+            or "not estimated" in (r.get("note") or "").lower()
+            for r in result["impact"]["resources"]
+            if r["address"].endswith(".api") or r["address"].endswith(".media")
+        )

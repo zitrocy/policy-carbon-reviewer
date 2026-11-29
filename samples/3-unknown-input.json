@@ -26,13 +26,13 @@
         }
       },
       {
-        "address": "google_sql_database_instance.orders",
-        "type": "google_sql_database_instance",
+        "address": "google_pubsub_topic.orders",
+        "type": "google_pubsub_topic",
         "name": "orders",
         "change": {
           "actions": ["create"],
           "before": null,
-          "after": {"region": "asia-northeast1"}
+          "after": {"name": "orders"}
         }
       },
       {

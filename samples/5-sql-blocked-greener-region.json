@@ -1,0 +1,33 @@
+{
+  "title": "Scene 5 - Cloud SQL: greener region blocked",
+  "description": "Synthetic Japan-only policy. A Cloud SQL instance would move from Tokyo to Paris. Paris is cleaner on the official grid data, but the policy gate blocks it. The kgCO2eq figure uses the documented db-n1-standard-2 vCPU count and the same planning constant as Compute Engine; it is not a measured database power draw.",
+  "policy_text": "Production data must remain inside Japan (Tokyo or Osaka regions only).",
+  "policy": {
+    "name": "Sample Japan data residency",
+    "description": "Synthetic demo policy: production data must stay in Japanese regions.",
+    "allowed_regions": ["asia-northeast1", "asia-northeast2"],
+    "data_residency": {"jurisdiction": "JP", "label": "Japan"}
+  },
+  "plan": {
+    "format_version": "1.2",
+    "terraform_version": "1.9.0",
+    "resource_changes": [
+      {
+        "address": "google_sql_database_instance.orders",
+        "type": "google_sql_database_instance",
+        "name": "orders",
+        "change": {
+          "actions": ["update"],
+          "before": {
+            "region": "asia-northeast1",
+            "settings": [{"tier": "db-n1-standard-2"}]
+          },
+          "after": {
+            "region": "europe-west9",
+            "settings": [{"tier": "db-n1-standard-2"}]
+          }
+        }
+      }
+    ]
+  }
+}

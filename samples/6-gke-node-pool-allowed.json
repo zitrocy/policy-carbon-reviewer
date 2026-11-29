@@ -1,0 +1,45 @@
+{
+  "title": "Scene 6 - GKE node pool: compare inside the allowed list",
+  "description": "Synthetic Japan-only policy. A GKE node pool with 3 x e2-standard-4 nodes moves from Tokyo to Osaka. Both regions are allowed, so official grid intensity is compared and the kgCO2eq estimate multiplies the node machine vCPU count by the explicit node_count. Autoscaling ranges are not used.",
+  "policy_text": "Production data must remain inside Japan (Tokyo or Osaka regions only).",
+  "policy": {
+    "name": "Sample Japan data residency",
+    "description": "Synthetic demo policy: production data must stay in Japanese regions.",
+    "allowed_regions": ["asia-northeast1", "asia-northeast2"],
+    "data_residency": {"jurisdiction": "JP", "label": "Japan"}
+  },
+  "plan": {
+    "format_version": "1.2",
+    "terraform_version": "1.9.0",
+    "resource_changes": [
+      {
+        "address": "google_container_cluster.primary",
+        "type": "google_container_cluster",
+        "name": "primary",
+        "change": {
+          "actions": ["update"],
+          "before": {"location": "asia-northeast1"},
+          "after": {"location": "asia-northeast2"}
+        }
+      },
+      {
+        "address": "google_container_node_pool.primary_nodes",
+        "type": "google_container_node_pool",
+        "name": "primary_nodes",
+        "change": {
+          "actions": ["update"],
+          "before": {
+            "location": "asia-northeast1",
+            "node_count": 3,
+            "node_config": [{"machine_type": "e2-standard-4"}]
+          },
+          "after": {
+            "location": "asia-northeast2",
+            "node_count": 3,
+            "node_config": [{"machine_type": "e2-standard-4"}]
+          }
+        }
+      }
+    ]
+  }
+}

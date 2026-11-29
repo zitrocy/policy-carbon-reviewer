@@ -19,7 +19,7 @@ def test_carbon_data_endpoint():
 
 def test_samples_endpoint_returns_every_scene():
     body = client.get("/api/samples").json()
-    assert len(body["samples"]) == 4
+    assert len(body["samples"]) == 7
     for sample in body["samples"]:
         assert {"id", "title", "description", "plan", "policy"} <= set(sample)
 

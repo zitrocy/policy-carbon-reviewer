@@ -1,0 +1,37 @@
+{
+  "title": "Scene 7 - Cloud Run allowed, multi-region bucket not guessed",
+  "description": "Synthetic Japan-only policy. A Cloud Run v2 service moves from Tokyo to Osaka (allowed; grid intensity is ranked, but kgCO2eq is not estimated because Cloud Run energy depends on traffic). A Cloud Storage bucket targets the US multi-region, which is not mapped to a single catalog region and is flagged rather than approximated. Demo data is synthetic.",
+  "policy_text": "Production data must remain inside Japan (Tokyo or Osaka regions only).",
+  "policy": {
+    "name": "Sample Japan data residency",
+    "description": "Synthetic demo policy: production data must stay in Japanese regions.",
+    "allowed_regions": ["asia-northeast1", "asia-northeast2"],
+    "data_residency": {"jurisdiction": "JP", "label": "Japan"}
+  },
+  "plan": {
+    "format_version": "1.2",
+    "terraform_version": "1.9.0",
+    "resource_changes": [
+      {
+        "address": "google_cloud_run_v2_service.api",
+        "type": "google_cloud_run_v2_service",
+        "name": "api",
+        "change": {
+          "actions": ["update"],
+          "before": {"location": "asia-northeast1"},
+          "after": {"location": "asia-northeast2"}
+        }
+      },
+      {
+        "address": "google_storage_bucket.media",
+        "type": "google_storage_bucket",
+        "name": "media",
+        "change": {
+          "actions": ["create"],
+          "before": null,
+          "after": {"location": "US", "name": "example-media-bucket"}
+        }
+      }
+    ]
+  }
+}

@@ -13,6 +13,38 @@ Impact track). The bundled policy and plans are **synthetic demo data** - the
 "Japan data residency" policy is an example, not a claim about any real
 regulation.
 
+## Try it in 30 seconds
+
+> **Code decides. Gemini explains.** Policy is applied first; Gemini only
+> writes the pull-request comment from code-verified facts.
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+# GEMINI_API_KEY is optional. Without it you still get a labeled offline summary.
+uvicorn app.main:app --reload --port 8080
+```
+
+Open <http://localhost:8080>, pick **Scene 1 - Greener but policy-violating:
+blocked**, and click **Run review**. Paris is cleaner on the official grid
+data, but the sample Japan residency policy (synthetic demo data, not a real
+regulation) blocks the move.
+
+## Supported resource types
+
+The plan analyst extracts a region or location and runs the policy gate on
+every type below. Other types are **reported as unsupported**, never silently
+skipped. Missing zones or locations are flagged, never guessed.
+
+| Terraform type | Location field | kgCO2eq estimate |
+| --- | --- | --- |
+| `google_compute_instance` | `zone` or `region` | Yes, from the machine type's vCPU count |
+| `google_sql_database_instance` | `region`, or `settings.location_preference.zone` | Yes, from the documented tier vCPU count, using the same per-vCPU planning constant. Not a measured database power draw. |
+| `google_container_node_pool` | `location` | Yes, machine-type vCPU × explicit `node_count` or `initial_node_count`. Autoscaling ranges are not used. |
+| `google_container_cluster` | `location` (region or zone) | No. The control plane has no published machine shape in the bundled data. Policy verdict and grid ranking still apply. |
+| `google_cloud_run_service`, `google_cloud_run_v2_service` | `location` | No. Cloud Run energy depends on request traffic, not a year-round VM shape. Policy verdict and grid ranking still apply. |
+| `google_storage_bucket` | `location` | No. A single-region location is normalized and gated. Multi-region and dual-region locations are flagged, not mapped to a stand-in region. Object storage has no vCPU basis in the bundled dataset. |
+
 ## The problem
 
 Teams that want to lower the carbon footprint of their cloud workloads can
@@ -34,9 +66,9 @@ runs as a pipeline of seven narrow agents:
    invented region fails the whole interpretation rather than being quietly
    dropped, because a policy that silently lost a region is worse than no
    policy. There is no guessed fallback.
-1. **Plan analyst.** Only `google_compute_instance` changes are reviewed;
-   every other resource type is reported as unsupported instead of being
-   silently skipped. Missing zones/regions are flagged, never guessed.
+1. **Plan analyst.** Reviews the resource types in the table above.
+   Every other resource type is reported as unsupported instead of being
+   silently skipped. Missing zones, regions, or locations are flagged, never guessed.
 2. **Policy gate.** Each target region is checked against your allowed-region
    list and (optionally) a data residency jurisdiction. Any violation blocks
    the region - no matter how low its carbon intensity is.
@@ -127,7 +159,7 @@ structured policy --+   +--- terraform plan JSON
 ```
 
 - `app/agents.py` - pipeline registry and execution trace
-- `app/plan_parser.py` - Terraform plan parsing (google_compute_instance only)
+- `app/plan_parser.py` - Terraform plan parsing (see the supported-types table)
 - `app/policy.py` - deterministic policy gate
 - `app/policy_interpreter.py` - prose policy -> structured policy, verified
 - `app/carbon.py` - official region carbon data + comparison
@@ -146,8 +178,11 @@ estimator answers the next question: how much does this change actually
 matter, in kgCO2eq per year.
 
 It is an **estimate from vCPU count**, not a measurement and not a bill.
-Google does not publish per-instance power draw, so the machine shape is
-turned into an assumed average draw. Every assumption travels with the
+Google does not publish per-instance power draw, so a known machine shape or
+Cloud SQL tier is turned into an assumed average draw. Types without a
+defensible shape (Cloud Run, Cloud Storage, GKE cluster control plane) are
+reported as "impact not estimated for this type" and are still policy-gated
+and ranked on official grid intensity. Every assumption travels with the
 number, in the API response and in the PR comment:
 
 - 7 W average draw per vCPU (a planning constant, not a vendor figure)
@@ -186,10 +221,10 @@ uvicorn app.main:app --reload --port 8080
 python -m pytest tests/ -q
 ```
 
-126 tests cover the parser, the policy gate, the policy interpreter's
-verification rules, the carbon comparison, the impact estimator's accounting
-rules, the Gemini verification/fallback path, the agent trace, the
-orchestration, and the API.
+147 tests cover the parser (including the expanded resource types), the policy
+gate, the policy interpreter's verification rules, the carbon comparison, the
+impact estimator's accounting rules, the Gemini verification/fallback path, the
+agent trace, the orchestration, and the API.
 
 ## Deploy to Cloud Run
 
@@ -209,8 +244,9 @@ one Gemini call per review.
 ## API
 
 - `GET /` - demo UI
-- `GET /api/samples` - the four demo scenarios (blocked / compare / unknown /
-  prose policy)
+- `GET /api/samples` - the seven demo scenarios (compute blocked / compare /
+  unknown input / prose policy / Cloud SQL blocked / GKE node pool / Cloud Run
+  and multi-region bucket)
 - `GET /api/agents` - the pipeline: each agent, its engine, and its role
 - `POST /api/review` - body `{"plan": {...}, "policy": {...}}`, or
   `{"plan": {...}, "policy_text": "production data must stay in Japan"}` to
@@ -221,7 +257,9 @@ one Gemini call per review.
 
 ## Limits (on purpose)
 
-- Reviews `google_compute_instance` only; other types are reported, not reviewed.
+- Reviews the types in the supported-resource table; other types are reported as
+  unsupported, never silently skipped. Multi-region and dual-region bucket
+  locations are flagged, not approximated.
 - The kgCO2eq figure is an estimate from vCPU count with stated assumptions,
   not a measurement, a bill, or a carbon accounting output.
 - No real-time grid data and no cost modeling: regions are compared on annual
@@ -237,13 +275,26 @@ one Gemini call per review.
 - The policy you paste is verified as written; this is not a legal compliance
   certification service.
 
-## Roadmap (post-MVP)
+## Roadmap
 
-GitHub App integration that posts the comment to real PRs, additional
-resource types (GKE, Cloud SQL), measured per-workload energy use in place of
-the vCPU estimate, hourly grid intensity instead of annual averages, and a
-server-side audit log with real identities behind the role views (today's
-record is browser-local and the roles are a demo selector, not authentication).
+These are planned, not built (except the resource-type expansion in this
+tree, which is local work and is not itself a live deploy):
+
+- **GitHub Action / PR comment.** An example workflow and a local helper live
+  in [`examples/github-actions/`](examples/github-actions/). The helper has
+  been run locally against bundled samples. Posting a comment to a real pull
+  request has not been tested.
+- **Policy as code, per team.** A `policy.json` (or similar) checked into the
+  repo so each team owns its allowed-region and residency rule.
+- **Multi-cloud regions (AWS / Azure).** Not started. Today's catalog and
+  parser cover official Google Cloud 2025 region data only.
+- **Monthly report.** A digest of policy verdicts and estimated impact across
+  PRs. Not started. Today's change-review record is browser-local.
+
+Also still unbuilt: measured per-workload energy use in place of the vCPU
+estimate, hourly grid intensity instead of annual averages, and a server-side
+audit log with real identities behind the role views (today's record is
+browser-local and the roles are a demo selector, not authentication).
 
 ## License
 

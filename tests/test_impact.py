@@ -126,3 +126,135 @@ class TestPlanImpact:
         est = estimate_plan_impact([change()], catalog)
         assert est.assumptions
         assert any("vCPU" in a for a in est.assumptions)
+
+
+class TestSqlAndNodePoolImpact:
+    def test_sql_standard_tier_matches_same_vcpu_as_compute(self):
+        sql = ResourceChange(
+            address="db",
+            resource_type="google_sql_database_instance",
+            actions=["update"],
+            before_zone=None,
+            after_zone=None,
+            before_region="asia-northeast1",
+            after_region="asia-northeast2",
+            machine_type="db-n1-standard-4",
+            supported=True,
+        )
+        vm = change(machine_type="e2-standard-4")
+        sql_est = estimate_plan_impact([sql], catalog)
+        vm_est = estimate_plan_impact([vm], catalog)
+        assert sql_est.estimated_count == 1
+        assert sql_est.total_delta_kg_co2e == vm_est.total_delta_kg_co2e
+        assert any("Cloud SQL" in a for a in sql_est.assumptions)
+
+    def test_sql_shared_and_custom_tiers(self):
+        from app.impact import sql_tier_vcpu
+
+        assert sql_tier_vcpu("db-f1-micro") == 0.2
+        assert sql_tier_vcpu("db-g1-small") == 0.5
+        assert sql_tier_vcpu("db-custom-2-13312") == 2
+        assert sql_tier_vcpu("db-perf-optimized-N-8") == 8
+        assert sql_tier_vcpu("db-mystery-shape") is None
+        assert sql_tier_vcpu(None) is None
+
+    def test_sql_unknown_tier_is_not_guessed(self):
+        sql = ResourceChange(
+            address="db",
+            resource_type="google_sql_database_instance",
+            actions=["create"],
+            before_zone=None,
+            after_zone=None,
+            before_region=None,
+            after_region="asia-northeast1",
+            machine_type="db-unknown-tier",
+            supported=True,
+        )
+        est = estimate_plan_impact([sql], catalog)
+        assert est.estimated_count == 0
+        assert est.unestimated_count == 1
+        assert "no vcpu count" in est.resources[0].note.lower()
+
+    def test_node_pool_multiplies_explicit_count(self):
+        pool = ResourceChange(
+            address="pool",
+            resource_type="google_container_node_pool",
+            actions=["update"],
+            before_zone=None,
+            after_zone=None,
+            before_region="asia-northeast1",
+            after_region="asia-northeast2",
+            machine_type="e2-standard-4",
+            supported=True,
+            node_count=3,
+        )
+        pool_est = estimate_plan_impact([pool], catalog)
+        assert pool_est.resources[0].vcpus == 12
+        # Per-resource rounding is applied to the 12-vCPU row, not to 3 copies
+        # of a 4-vCPU row, so the total is not exactly 3x a single VM delta.
+        tokyo = catalog.get("asia-northeast1").grid_carbon_intensity
+        osaka = catalog.get("asia-northeast2").grid_carbon_intensity
+        expected = round(
+            round(annual_kg_co2e(12, osaka), 1) - round(annual_kg_co2e(12, tokyo), 1),
+            1,
+        )
+        assert pool_est.total_delta_kg_co2e == expected
+        assert any("Node-pool" in a for a in pool_est.assumptions)
+
+    def test_node_pool_without_count_is_not_guessed(self):
+        pool = ResourceChange(
+            address="pool",
+            resource_type="google_container_node_pool",
+            actions=["create"],
+            before_zone=None,
+            after_zone=None,
+            before_region=None,
+            after_region="asia-northeast1",
+            machine_type="e2-standard-4",
+            supported=True,
+            node_count=None,
+        )
+        est = estimate_plan_impact([pool], catalog)
+        assert est.estimated_count == 0
+        assert est.resources[0].target_kg_co2e is None
+        assert "node_count" in est.resources[0].note.lower()
+
+
+class TestImpactNotEstimatedForType:
+    def _row(self, rtype, after="asia-northeast1", before=None):
+        return ResourceChange(
+            address=rtype,
+            resource_type=rtype,
+            actions=["create"] if before is None else ["update"],
+            before_zone=None,
+            after_zone=None,
+            before_region=before,
+            after_region=after,
+            machine_type=None,
+            supported=True,
+            estimate_impact=False,
+        )
+
+    def test_cloud_run_has_no_kg_figure(self):
+        est = estimate_plan_impact([self._row("google_cloud_run_v2_service")], catalog)
+        assert est.estimated_count == 0
+        assert est.resources[0].target_kg_co2e is None
+        assert "impact not estimated for this type" in est.resources[0].note.lower()
+        assert "cloud run" in est.resources[0].note.lower()
+
+    def test_storage_and_cluster_are_not_estimated(self):
+        est = estimate_plan_impact(
+            [
+                self._row("google_storage_bucket"),
+                self._row("google_container_cluster"),
+            ],
+            catalog,
+        )
+        assert est.estimated_count == 0
+        assert est.unestimated_count == 2
+        assert all(r.target_kg_co2e is None for r in est.resources)
+        assert all("impact not estimated for this type" in r.note.lower() for r in est.resources)
+
+    def test_compute_assumptions_unchanged_without_sql_or_node_pool(self):
+        est = estimate_plan_impact([change()], catalog)
+        assert not any("Cloud SQL" in a or "Node-pool" in a for a in est.assumptions)
