@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.usage import Usage
+
 DEFAULT_MODEL = "gemini-3.8-flash"
 FALLBACK_MODEL = "gemini-2.5-flash"
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -38,6 +40,7 @@ class ReviewVerdict:
     comment_markdown: str
     model: str | None = None
     note: str | None = None
+    usage: Usage | None = None
 
 
 def impact_lines(impact) -> list[str]:
@@ -274,7 +277,9 @@ def offline_review(
     )
 
 
-def _try_vertex_adc(payload: dict, model: str, fallback_model: str) -> tuple[dict | None, str]:
+def _try_vertex_adc(
+    payload: dict, model: str, fallback_model: str
+) -> tuple[dict | None, str, Usage | None]:
     """Fallback to Cloud Run metadata server OAuth token against Vertex AI when an API key is restricted."""
     try:
         meta_headers = {"Metadata-Flavor": "Google"}
@@ -295,7 +300,7 @@ def _try_vertex_adc(payload: dict, model: str, fallback_model: str) -> tuple[dic
             proj_res.raise_for_status()
             proj = proj_res.text.strip()
         if not token or not proj:
-            return None, fallback_model
+            return None, fallback_model, None
         for m in ([model, FALLBACK_MODEL] if model == DEFAULT_MODEL else [model]):
             for loc in ("global", "us-central1"):
                 url = (
@@ -309,11 +314,12 @@ def _try_vertex_adc(payload: dict, model: str, fallback_model: str) -> tuple[dic
                     timeout=30.0,
                 )
                 if r.status_code == 200:
-                    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    return json.loads(text), m
+                    body = r.json()
+                    text = body["candidates"][0]["content"]["parts"][0]["text"]
+                    return json.loads(text), m, Usage.from_response(body, m)
     except Exception:
         pass
-    return None, fallback_model
+    return None, fallback_model, None
 
 
 def generate_review(
@@ -357,6 +363,7 @@ def generate_review(
     data = None
     last_exc: Exception | None = None
     used_model = model
+    usage: Usage | None = None
     for base_url, candidate_model in candidates_to_try:
         url = f"{base_url}/models/{candidate_model}:generateContent"
         try:
@@ -366,13 +373,14 @@ def generate_review(
             text = body["candidates"][0]["content"]["parts"][0]["text"]
             data = json.loads(text)
             used_model = candidate_model
+            usage = Usage.from_response(body, candidate_model)
             break
         except Exception as exc:  # network, HTTP, shape, or JSON errors
             last_exc = exc
             continue
 
     if data is None:
-        data, used_model = _try_vertex_adc(payload, model, used_model)
+        data, used_model, usage = _try_vertex_adc(payload, model, used_model)
 
     if data is None:
         fallback = offline_review(comparison_rows, baseline_region, source_label, impact)
@@ -381,6 +389,7 @@ def generate_review(
             comment_markdown=fallback.comment_markdown,
             model=used_model,
             note=f"Gemini call failed ({type(last_exc).__name__}); showing the code-generated summary instead.",
+            usage=usage,
         )
     model = used_model
 
@@ -393,6 +402,7 @@ def generate_review(
             comment_markdown=fallback.comment_markdown,
             model=model,
             note=f"Gemini output failed verification ({reason}); showing the code-verified result only.",
+            usage=usage,
         )
 
     return ReviewVerdict(
@@ -402,4 +412,5 @@ def generate_review(
         ),
         model=model,
         note=None,
+        usage=usage,
     )

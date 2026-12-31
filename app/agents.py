@@ -21,6 +21,8 @@ import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 
+from app.usage import Usage
+
 DETERMINISTIC = "deterministic"
 MODEL = "gemini"
 
@@ -71,6 +73,7 @@ class AgentStep:
     summary: str
     duration_ms: float
     detail: dict = field(default_factory=dict)
+    usage: dict | None = None
 
 
 @dataclass
@@ -115,3 +118,12 @@ class Trace:
     @property
     def model_steps(self) -> int:
         return sum(1 for s in self.steps if s.engine == MODEL and s.status == "ok")
+
+    @property
+    def usages(self) -> list[Usage]:
+        """Every recorded call, for the response-level rollup."""
+        out = []
+        for step in self.steps:
+            if step.usage:
+                out.append(Usage(**step.usage))
+        return out

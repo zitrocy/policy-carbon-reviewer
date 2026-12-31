@@ -93,7 +93,13 @@ def review(request: ReviewRequest):
         )
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
-    result["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    result["elapsed_ms"] = elapsed_ms
+    usage = result.get("llm_usage")
+    if usage and usage.get("output_tokens") and elapsed_ms > 0:
+        usage["output_tokens_per_second"] = round(
+            usage["output_tokens"] / (elapsed_ms / 1000.0), 1
+        )
     return result
 
 
