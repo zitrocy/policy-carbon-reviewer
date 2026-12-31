@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from dataclasses import asdict
 
 from app.agents import Trace
+from app.usage import rollup
 from app.carbon import CarbonCatalog
 from app.gemini import generate_review
 from app.impact import estimate_plan_impact
@@ -63,6 +64,7 @@ def resolve_policy(
                 "allowed_regions": result.policy.allowed_regions,
                 "assumptions": result.assumptions,
             }
+            step.usage = result.usage.as_dict() if result.usage else None
             return result.policy, result.policy_dict, result.assumptions
 
     trace.skip("policy-interpreter", "Structured policy supplied; no interpretation needed.")
@@ -193,6 +195,7 @@ def run_review(
                 "error": "Model call failed; deterministic summary used.",
             }.get(review.status, review.status)
             step.detail = {"status": review.status, "model": review.model}
+            step.usage = review.usage.as_dict() if review.usage else None
 
         with trace.step("verifier") as step:
             if review.status == "gemini":
@@ -305,5 +308,6 @@ def run_review(
             else None
         ),
         "agent_trace": trace.as_list(),
+        "llm_usage": rollup(trace.usages),
         "carbon_data": catalog.metadata,
     }

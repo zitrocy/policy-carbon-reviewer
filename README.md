@@ -221,10 +221,34 @@ uvicorn app.main:app --reload --port 8080
 python -m pytest tests/ -q
 ```
 
-147 tests cover the parser (including the expanded resource types), the policy
+164 tests cover the parser (including the expanded resource types), the policy
 gate, the policy interpreter's verification rules, the carbon comparison, the
 impact estimator's accounting rules, the Gemini verification/fallback path, the
-agent trace, the orchestration, and the API.
+agent trace, token and cost accounting, the orchestration, and the API.
+
+## What a run costs
+
+The trace already shows where a model was allowed to influence the result and
+how long each stage took. It also records what the model cost. Each model step
+carries a `usage` block - input tokens, output tokens, total, and cost when the
+rate is known - and the response rolls them up:
+
+```json
+"llm_usage": {
+  "input_tokens": 1842,
+  "output_tokens": 377,
+  "total_tokens": 2219,
+  "calls": 2,
+  "priced": true,
+  "cost_per_request_usd": 0.001495,
+  "output_tokens_per_second": 112.4
+}
+```
+
+Prices are not hard-coded. A rate baked into source is wrong the moment the
+vendor changes it, and a confidently wrong cost is worse than none, so rates
+are read per model from the environment (see `.env.example`). A model with no
+configured rate reports its tokens and leaves `cost_usd` null.
 
 ## Deploy to Cloud Run
 
@@ -251,7 +275,7 @@ one Gemini call per review.
 - `POST /api/review` - body `{"plan": {...}, "policy": {...}}`, or
   `{"plan": {...}, "policy_text": "production data must stay in Japan"}` to
   run the interpreter agent first. Responses carry `reviewed_at`,
-  `agent_trace`, `impact`, `gate`, `comparison`, and `review`.
+  `agent_trace`, `llm_usage`, `impact`, `gate`, `comparison`, and `review`.
 - `GET /api/carbon-data` - data source, year, and units
 - `GET /api/healthz` - liveness + whether Gemini is configured
 

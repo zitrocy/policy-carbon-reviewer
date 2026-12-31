@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from app.usage import Usage
+
 from app.carbon import CarbonCatalog
 from app.policy import Policy
 
@@ -64,6 +66,7 @@ class InterpretedPolicy:
     assumptions: list[str] = field(default_factory=list)
     model: str | None = None
     reason: str | None = None
+    usage: Usage | None = None
 
 
 def build_prompt(text: str, catalog: CarbonCatalog) -> str:
@@ -195,6 +198,7 @@ def interpret_policy(text: str, catalog: CarbonCatalog | None = None) -> Interpr
     data = None
     last_exc: Exception | None = None
     used_model = model
+    usage: Usage | None = None
     for base_url, candidate_model in candidates_to_try:
         try:
             response = httpx.post(
@@ -207,6 +211,7 @@ def interpret_policy(text: str, catalog: CarbonCatalog | None = None) -> Interpr
             body = response.json()
             data = json.loads(body["candidates"][0]["content"]["parts"][0]["text"])
             used_model = candidate_model
+            usage = Usage.from_response(body, candidate_model)
             break
         except Exception as exc:
             last_exc = exc
@@ -215,26 +220,30 @@ def interpret_policy(text: str, catalog: CarbonCatalog | None = None) -> Interpr
     if data is None:
         from app.gemini import _try_vertex_adc
 
-        data, used_model = _try_vertex_adc(payload, model, used_model)
+        data, used_model, usage = _try_vertex_adc(payload, model, used_model)
 
     if data is None:
         return InterpretedPolicy(
             ok=False,
             model=used_model,
             reason=f"Policy interpretation call failed ({type(last_exc).__name__}).",
+            usage=usage,
         )
     model = used_model
 
     ok, reason = verify(data, catalog)
     if not ok:
-        return InterpretedPolicy(ok=False, model=model, reason=reason)
+        return InterpretedPolicy(ok=False, model=model, reason=reason, usage=usage)
 
     policy_dict = to_policy_dict(data)
     try:
         policy = Policy.from_dict(policy_dict)
     except ValueError as exc:
         return InterpretedPolicy(
-            ok=False, model=model, reason=f"Interpreted policy is invalid: {exc}"
+            ok=False,
+            model=model,
+            reason=f"Interpreted policy is invalid: {exc}",
+            usage=usage,
         )
 
     return InterpretedPolicy(
@@ -243,4 +252,5 @@ def interpret_policy(text: str, catalog: CarbonCatalog | None = None) -> Interpr
         policy=policy,
         assumptions=[a.strip() for a in data.get("assumptions", []) if a.strip()],
         model=model,
+        usage=usage,
     )
